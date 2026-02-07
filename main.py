@@ -2,12 +2,10 @@ import ccxt
 import pandas as pd
 import requests
 import time
-import threading
-from flask import Flask
 from datetime import datetime, timezone
 
 # ===============================
-# TELEGRAM DETAILS
+# TELEGRAM CONFIG
 # ===============================
 TOKEN = "8364584748:AAFeym3et4zJwmdKRxYtP3ieIKV8FuPWdQ8"
 CHAT_ID = "@Tradecocom"
@@ -16,35 +14,38 @@ CHAT_ID = "@Tradecocom"
 # SETTINGS
 # ===============================
 PAIRS = ["BTC/USDT", "ETH/USDT", "BNB/USDT", "SOL/USDT"]
-TIMEFRAMES = ["5m", "15m", "30m", "1h", "4h"]
+TIMEFRAMES = ["5m", "15m", "30m", "1h"]
 
 EMA_FAST = 20
 EMA_SLOW = 50
 SWING_LOOKBACK = 15
+CHECK_INTERVAL = 60  # seconds
 
 # ===============================
-# BINANCE EXCHANGE (SAFE)
+# BYBIT (SAFE CONFIG)
 # ===============================
-exchange = ccxt.binance({
+exchange = ccxt.bybit({
     "enableRateLimit": True,
-    "options": {"defaultType": "spot"}
+    "options": {
+        "defaultType": "spot"
+    }
 })
 
-last_alert = {}
+last_sent = set()
 
 # ===============================
-# TELEGRAM ALERT
+# TELEGRAM SEND
 # ===============================
 def send_alert(text):
-    url = f"https://api.telegram.org/bot{TOKEN}/sendMessage"
-    data = {"chat_id": CHAT_ID, "text": text}
     try:
-        requests.post(url, data=data, timeout=10)
-    except:
-        print("Telegram error")
+        url = f"https://api.telegram.org/bot{TOKEN}/sendMessage"
+        payload = {"chat_id": CHAT_ID, "text": text}
+        requests.post(url, json=payload, timeout=10)
+    except Exception as e:
+        print("Telegram error:", e)
 
 # ===============================
-# DATA FETCH
+# FETCH OHLCV
 # ===============================
 def get_data(symbol, timeframe):
     candles = exchange.fetch_ohlcv(symbol, timeframe, limit=100)
@@ -55,79 +56,67 @@ def get_data(symbol, timeframe):
     return df
 
 # ===============================
-# SIGNAL LOGIC
+# SIGNAL LOGIC (CANDLE CLOSE)
 # ===============================
 def check_signal(symbol, timeframe):
-    try:
-        df = get_data(symbol, timeframe)
+    df = get_data(symbol, timeframe)
 
-        df["ema20"] = df["close"].ewm(span=EMA_FAST).mean()
-        df["ema50"] = df["close"].ewm(span=EMA_SLOW).mean()
+    df["ema20"] = df["close"].ewm(span=EMA_FAST).mean()
+    df["ema50"] = df["close"].ewm(span=EMA_SLOW).mean()
 
-        prev_fast = df["ema20"].iloc[-2]
-        prev_slow = df["ema50"].iloc[-2]
-        curr_fast = df["ema20"].iloc[-1]
-        curr_slow = df["ema50"].iloc[-1]
-        price = df["close"].iloc[-1]
+    prev = df.iloc[-2]
+    last = df.iloc[-1]
 
-        swing_high = df["high"].iloc[-SWING_LOOKBACK:].max()
-        swing_low = df["low"].iloc[-SWING_LOOKBACK:].min()
+    signal = None
 
-        signals = []
+    # EMA CROSS
+    if prev.ema20 < prev.ema50 and last.ema20 > last.ema50:
+        signal = "🟢 BUY | EMA 20 crossed above EMA 50"
 
-        if prev_fast < prev_slow and curr_fast > curr_slow:
-            signals.append("🟢 BUY | EMA 20 Cross Above EMA 50")
+    elif prev.ema20 > prev.ema50 and last.ema20 < last.ema50:
+        signal = "🔴 SELL | EMA 20 crossed below EMA 50"
 
-        if prev_fast > prev_slow and curr_fast < curr_slow:
-            signals.append("🔴 SELL | EMA 20 Cross Below EMA 50")
+    # BREAKOUT
+    swing_high = df["high"].iloc[-SWING_LOOKBACK:-1].max()
+    swing_low = df["low"].iloc[-SWING_LOOKBACK:-1].min()
 
-        if price > swing_high:
-            signals.append("🚀 BULLISH BREAKOUT")
+    if last.close > swing_high:
+        signal = "🚀 BULLISH BREAKOUT | Swing High Broken"
 
-        if price < swing_low:
-            signals.append("🩸 BEARISH BREAKDOWN")
+    elif last.close < swing_low:
+        signal = "🩸 BEARISH BREAKDOWN | Swing Low Broken"
 
-        for signal in signals:
-            key = f"{symbol}_{timeframe}_{signal}"
-            candle_time = df["time"].iloc[-1]
+    if signal:
+        key = f"{symbol}_{timeframe}_{signal}_{last.time}"
+        if key not in last_sent:
+            last_sent.add(key)
 
-            if last_alert.get(key) != candle_time:
-                last_alert[key] = candle_time
-                send_alert(
-                    f"{signal}\n\n"
-                    f"📊 Pair: {symbol}\n"
-                    f"⏱ TF: {timeframe}\n"
-                    f"💰 Price: {price}\n"
-                    f"🕒 UTC: {datetime.now(timezone.utc)}"
-                )
+            message = (
+                f"{signal}\n\n"
+                f"📊 Pair: {symbol}\n"
+                f"⏱ Timeframe: {timeframe}\n"
+                f"💰 Close Price: {last.close}\n"
+                f"🕒 UTC: {datetime.now(timezone.utc).strftime('%Y-%m-%d %H:%M:%S')}"
+            )
 
-    except Exception as e:
-        print(f"⚠️ Error {symbol} {timeframe}: {e}")
+            send_alert(message)
 
 # ===============================
 # MAIN LOOP
 # ===============================
-def run_bot():
-    print("🚀 Trading Bot Started")
-    while True:
+print("🚀 Signal Bot Started (Bybit)")
+
+send_alert("✅ Trading Signal Bot Started Successfully")
+
+while True:
+    try:
         for pair in PAIRS:
             for tf in TIMEFRAMES:
                 check_signal(pair, tf)
-                time.sleep(2)
-        time.sleep(300)  # 5 minutes
 
-# ===============================
-# RENDER HEARTBEAT (NO SLEEP)
-# ===============================
-app = Flask(__name__)
+        time.sleep(CHECK_INTERVAL)
 
-@app.route("/")
-def home():
-    return "Bot running OK"
-
-def run_web():
-    app.run(host="0.0.0.0", port=10000)
-
-threading.Thread(target=run_web).start()
-run_bot()
-      
+    except Exception as e:
+        print("Error:", e)
+        time.sleep(30)
+        
