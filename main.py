@@ -9,7 +9,7 @@ from datetime import datetime, timezone
 # ===============================
 # TELEGRAM DETAILS
 # ===============================
-TOKEN = "YOUR_BOT_TOKEN"
+TOKEN = "8364584748:AAFeym3et4zJwmdKRxYtP3ieIKV8FuPWdQ8"
 CHAT_ID = "@Tradecocom"
 
 # ===============================
